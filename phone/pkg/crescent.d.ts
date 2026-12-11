@@ -1,6 +1,10 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export function baseline_show_wasm(client_state_b64url: string, range_pk_b64url: string, io_locations_str: string, proof_spec_json: string, challenge: string, device_priv_key: string): string;
+
+export function baseline_verify_wasm(show_proof_b64url: string, vk_b64url: string, pvk_b64url: string, range_vk_b64url: string, io_locations_str: string, issuer_pem: string, config_str: string, proof_spec_json: string, challenge: string): string;
+
 export function create_show_proof_wasm(client_state_b64url: string, range_pk_b64url: string, io_locations_str: string, disc_uid: string, challenge: string, proof_spec: string, device_priv_key?: string | null): string;
 
 export function main(): void;
@@ -13,6 +17,8 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly baseline_show_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+    readonly baseline_verify_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number, number, number];
     readonly create_show_proof_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number, number];
     readonly main: () => void;
     readonly pbuv_show_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];

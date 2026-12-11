@@ -21,6 +21,8 @@ pre { background:var(--card); padding:12px; border-radius:8px; white-space:pre-w
 .small { font-family:ui-monospace, monospace; font-size:12px; word-break:break-all; color:var(--muted); }
 #status { font-weight:600; }
 #status.bad { color:var(--bad); }
+#modelabel { margin:8px 0; padding:10px; border-radius:8px; font-weight:700; text-align:center; background:var(--card); }
+#modelabel.baseline { background:#f59e0b; color:#111111; font-size:1.1rem; }
 #counterwarn { margin:8px 0; padding:10px; border-radius:8px; border:2px solid var(--bad); color:var(--bad); font-weight:700; }
 textarea { width:100%; box-sizing:border-box; height:8em; font:12px ui-monospace, monospace; border-radius:8px; background:var(--card); color:var(--fg); border:0; padding:8px; }
 </style>
@@ -30,6 +32,7 @@ textarea { width:100%; box-sizing:border-box; height:8em; font:12px ui-monospace
 <h1>PBUV phone measurement</h1>
 <div class="small" id="env"></div>
 <div class="small" id="loadinfo">Loading wasm and data...</div>
+<div id="modelabel">PBUV (passkey)</div>
 <div id="counterwarn" hidden>counter rule off (experiment): signCount is not checked, only for speed tests (?allowcounter=1)</div>
 
 <label for="n">Nonce (from the verifier)</label>
@@ -42,18 +45,19 @@ textarea { width:100%; box-sizing:border-box; height:8em; font:12px ui-monospace
 
 <div class="row">
   <button class="secondary" onclick="newNonce()">New random nonce</button>
-  <button class="secondary" onclick="reg()">Register passkey</button>
+  <button class="secondary pbuvonly" onclick="reg()">Register passkey</button>
 </div>
 
 <div class="row">
   <button id="once" onclick="once()" disabled>Face ID + prove + verify</button>
-  <button id="repeat" onclick="repeat()" disabled>Repeat prove + verify 20 times</button>
+  <button id="repeat" class="pbuvonly" onclick="repeat()" disabled>Repeat prove + verify 20 times</button>
 </div>
 
 <div class="row">
+  <button class="secondary" onclick="copyResult()">Copy JSON</button>
   <button class="secondary" onclick="copyProof()">Copy proof</button>
-  <button class="secondary" onclick="copyAssertion()">Copy assertion JSON</button>
-  <button class="secondary" onclick="copyRegistration()">Copy registration</button>
+  <button class="secondary pbuvonly" onclick="copyAssertion()">Copy assertion JSON</button>
+  <button class="secondary pbuvonly" onclick="copyRegistration()">Copy registration</button>
 </div>
 
 <h2>Status</h2>
@@ -72,9 +76,28 @@ const sha = async d => new Uint8Array(await crypto.subtle.digest('SHA-256', d));
 // unpadded base64url length to byte length
 const b64uBytes = s => Math.floor(s.length * 3 / 4);
 
+// ?mode=baseline: Crescent's own device binding, with a software P-256 key from the data file
+// (rs256-db-baseline, exported with --with-device-key) instead of a passkey. It never calls
+// navigator.credentials. Runs, timings and the result JSON are the same as in PBUV mode.
+const baseline = new URLSearchParams(location.search).get('mode') === 'baseline';
+const MODE = baseline ? 'baseline' : 'pbuv';
+const MODE_LABEL = baseline ? 'BASELINE (software key, no PBUV)' : 'PBUV (passkey)';
+$('modelabel').textContent = MODE_LABEL;
+if (baseline) {
+  $('modelabel').className = 'baseline';
+  document.querySelectorAll('.pbuvonly').forEach(e => e.hidden = true);
+  $('once').textContent = 'Run baseline: 1 + 20 prove + verify';
+  document.title = 'BASELINE phone measurement';
+}
+const N_RUNS = 20;
+// ?prove=crescent: baseline proves with create_show_proof_wasm (the sample client's function) instead of
+// baseline_show_wasm; it validates all curve points of its inputs on each call, so it is not comparable
+const PROVE_FN = !baseline ? 'pbuv_show_wasm'
+  : new URLSearchParams(location.search).get('prove') === 'crescent' ? 'create_show_proof_wasm' : 'baseline_show_wasm';
+
 // ?data=<name> loads pbuv_data_<name>.json, so one deployment can hold data for several devices
 const dataParam = new URLSearchParams(location.search).get('data');
-const dataFile = dataParam ? 'pbuv_data_' + dataParam + '.json' : 'pbuv_data.json';
+const dataFile = dataParam ? 'pbuv_data_' + dataParam + '.json' : baseline ? 'pbuv_data_baseline.json' : 'pbuv_data.json';
 const dataParamOk = !dataParam || /^[A-Za-z0-9_-]+$/.test(dataParam);
 // ?allowcounter=1 turns the signCount rule off, only for speed tests with Windows Hello
 const allowCounter = new URLSearchParams(location.search).get('allowcounter') === '1';
@@ -82,15 +105,18 @@ $('counterwarn').hidden = !allowCounter;
 
 let worker = null, busy = false, loaded = false, lastError = null;
 let lastAssertion = null, lastProof = null, lastParams = null, lastRegistration = null;
+let loadedName = null, firstRun = null, lastResult = null;
 
 function status(text, bad) { $('status').textContent = text; $('status').className = bad ? 'bad' : ''; }
 function show(text) { $('o').textContent = text; }
-function setBusy(b) { busy = b; $('once').disabled = b || !loaded; $('repeat').disabled = b || !loaded || !lastAssertion; }
+function setBusy(b) { busy = b; $('once').disabled = b || !loaded; $('repeat').disabled = b || !loaded || !lastAssertion || baseline; }
 
+const r1 = x => +x.toFixed(1);
+// sample SD (n - 1)
 function stats(xs) {
   const n = xs.length, m = xs.reduce((s, x) => s + x, 0) / n;
   const sd = n > 1 ? Math.sqrt(xs.reduce((s, x) => s + (x - m) * (x - m), 0) / (n - 1)) : 0;
-  return `n=${n} mean=${m.toFixed(1)} sd=${sd.toFixed(1)} min=${Math.min(...xs).toFixed(1)} max=${Math.max(...xs).toFixed(1)}`;
+  return { mean: r1(m), sd: r1(sd), min: r1(Math.min(...xs)), max: r1(Math.max(...xs)) };
 }
 
 // The worker is recreated after an error, because a panic inside wasm leaves the module unusable.
@@ -99,7 +125,7 @@ function startWorker() {
   worker = new Worker('./worker.js', { type: 'module' });
   worker.onmessage = ev => onWorker(ev.data);
   worker.onerror = ev => { ev.preventDefault(); failed('Worker error: ' + (ev.message || 'unknown')); };
-  worker.postMessage({ cmd: 'load', file: dataFile });
+  worker.postMessage({ cmd: 'load', file: dataFile, mode: MODE });
 }
 function restart() { try { worker.terminate(); } catch (e) {} startWorker(); }
 // A load error (missing data or wasm) would only repeat, so the worker is not restarted then.
@@ -111,7 +137,7 @@ function failed(text) {
 
 function onWorker(m) {
   if (m.type === 'loaded') {
-    loaded = true; setBusy(false);
+    loaded = true; loadedName = m.name; setBusy(false);
     $('loadinfo').textContent = `data: ${m.name} (${m.file})  |  wasm: ${m.wasmBytes} bytes`;
     // keep an error that caused the reload visible
     status(lastError ? lastError + ' (wasm module reloaded, ready)' : 'Ready.', !!lastError);
@@ -120,6 +146,14 @@ function onWorker(m) {
     status(m.text);
   } else if (m.type === 'once') {
     lastProof = m.proof; setBusy(false);
+    firstRun = { proveMs: r1(m.proveMs), verifyMs: r1(m.verifyMs), proofBytes: b64uBytes(m.proof), verified: m.ok,
+                 faceIdMs: baseline ? null : r1(lastParams.faceIdMs) };
+    if (baseline) {
+      if (!m.ok) { status('Verify failed: ' + m.result, true); show(JSON.stringify({ mode: MODE, firstRun, result: m.result }, null, 2)); return; }
+      status(`First run done (prove ${firstRun.proveMs} ms, verify ${firstRun.verifyMs} ms). Starting ${N_RUNS} runs...`);
+      repeat();
+      return;
+    }
     const res = { faceIdMs: +lastParams.faceIdMs.toFixed(1), proveMs: +m.proveMs.toFixed(1), verifyMs: +m.verifyMs.toFixed(1),
                   proofBytes: b64uBytes(m.proof), verified: m.ok, result: m.result, uv: lastParams.uv, flags: lastParams.flags, signCount: lastParams.signCount,
                   nonce: lastParams.nonce, counterRule: allowCounter ? 'off (experiment)' : 'on' };
@@ -128,14 +162,22 @@ function onWorker(m) {
   } else if (m.type === 'repeat') {
     setBusy(false);
     const ok = m.runs.filter(r => r.ok).length;
-    status(`Done: verified ${ok} of ${m.runs.length}.`, ok !== m.runs.length);
-    show([`== PBUV in the browser, N=${m.runs.length} ==`,
-          'prove ms:    ' + stats(m.runs.map(r => r.proveMs)),
-          'verify ms:   ' + stats(m.runs.map(r => r.verifyMs)),
-          'proof bytes: ' + stats(m.runs.map(r => r.bytes)),
-          `verify succeeded: ${ok} of ${m.runs.length}`,
-          'counter rule: ' + (allowCounter ? 'off (experiment)' : 'on'),
-          '', navigator.userAgent].join('\n'));
+    // the same keys in both modes; the passkey fields are null in baseline mode
+    lastResult = JSON.stringify({
+      mode: MODE, label: MODE_LABEL, proveFn: PROVE_FN, data: loadedName, dataFile, n: m.runs.length,
+      proveMs: stats(m.runs.map(r => r.proveMs)),
+      verifyMs: stats(m.runs.map(r => r.verifyMs)),
+      proofBytes: stats(m.runs.map(r => r.bytes)),
+      verified: ok, allVerified: ok === m.runs.length,
+      firstRun,
+      runs: m.runs.map(r => ({ proveMs: r1(r.proveMs), verifyMs: r1(r.verifyMs), proofBytes: r.bytes, verified: r.ok })),
+      nonce: lastParams.nonce, verifier: lastParams.verifier, request: lastParams.request,
+      uv: baseline ? null : lastParams.uv, flags: baseline ? null : lastParams.flags, signCount: baseline ? null : lastParams.signCount,
+      counterRule: baseline ? null : allowCounter ? 'off (experiment)' : 'on',
+      origin: location.origin, userAgent: navigator.userAgent, time: new Date().toISOString(),
+    }, null, 2);
+    status(`Done: verified ${ok} of ${m.runs.length}` + (ok === m.runs.length ? ', all proofs verified. Press Copy JSON.' : '.'), ok !== m.runs.length);
+    show(lastResult);
   } else if (m.type === 'error') {
     failed('Error: ' + m.text);
   }
@@ -238,6 +280,14 @@ async function reg() {
 async function once() {
   if (busy) return;
   setBusy(true);
+  firstRun = null; lastResult = null;
+  if (baseline) {
+    // the challenge is the ctx string, so the presentation message is SHA-256(ctx)
+    lastParams = { mode: 'baseline', proveFn: PROVE_FN, challenge: b64u(await ctxBytes()), nonce: $('n').value, verifier: $('v').value, request: $('r').value };
+    status('Proving (baseline, first run)...');
+    worker.postMessage({ cmd: 'once', assertion: null, params: lastParams });
+    return;
+  }
   try {
     status('Waiting for Face ID / Touch ID...');
     const id = storedCredId();
@@ -263,10 +313,10 @@ async function once() {
 }
 
 function repeat() {
-  if (busy || !lastAssertion) return;
+  if (busy || !(lastAssertion || baseline)) return;
   setBusy(true);
-  status('Starting 20 runs...');
-  worker.postMessage({ cmd: 'repeat', n: 20, assertion: lastAssertion, params: lastParams });
+  status(`Starting ${N_RUNS} runs...`);
+  worker.postMessage({ cmd: 'repeat', n: N_RUNS, assertion: lastAssertion, params: lastParams });
 }
 
 // iOS may refuse the clipboard; then the text is put in a box to select and copy by hand
@@ -275,6 +325,7 @@ async function copy(text, what, missing = 'run Face ID + prove + verify first') 
   try { await navigator.clipboard.writeText(text); status(what + ' copied (' + text.length + ' characters).'); $('copybox').hidden = true; }
   catch (e) { $('copybox').value = text; $('copybox').hidden = false; $('copybox').select(); status('Clipboard refused; select the text in the box and copy it.', true); }
 }
+function copyResult() { copy(lastResult, 'Result JSON', baseline ? 'press Run first and wait for the 20 runs' : 'run Face ID + prove + verify, then Repeat 20 times'); }
 function copyProof() { copy(lastProof, 'Proof'); }
 function copyAssertion() { copy(lastAssertion, 'Assertion JSON'); }
 function copyRegistration() { copy(lastRegistration, 'Registration', 'press Register passkey first'); }
